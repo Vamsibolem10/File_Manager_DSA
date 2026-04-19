@@ -1,0 +1,1580 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>File System Explorer</title>
+    <link rel="icon" href="data:,">
+    <script>
+        // Suppress Tailwind CDN warning for clean console
+        const originalWarn = console.warn;
+        const originalError = console.log;
+        
+        console.warn = function () {
+            const msg = arguments[0];
+            if (msg && typeof msg === 'string' && (msg.includes('cdn.tailwindcss.com') || msg.includes('Tracking Prevention'))) return;
+            originalWarn.apply(console, arguments);
+        };
+
+        // Suppress browser-level tracking logs that leak into console.info/error
+        const originalInfo = console.info;
+        console.info = function() {
+            if (arguments[0] && typeof arguments[0] === 'string' && arguments[0].includes('Tracking Prevention')) return;
+            originalInfo.apply(console, arguments);
+        };
+
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" type="text/css" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/regular/style.css">
+    <link rel="stylesheet" type="text/css" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/fill/style.css">
+    <link rel="stylesheet" type="text/css" href="https://unpkg.com/@phosphor-icons/web@2.1.1/src/bold/style.css">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500&display=swap');
+
+        html {
+            scroll-behavior: smooth;
+        }
+
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f8fafc;
+            color: #0f172a;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .mono {
+            font-family: 'Fira Code', monospace;
+        }
+
+        /* Custom Scrollbar - Advanced OS Style */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.02);
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: rgba(0, 0, 0, 0.1);
+            border-radius: 20px;
+            border: 1px solid transparent;
+            background-clip: content-box;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: rgba(59, 130, 246, 0.5);
+            background-clip: content-box;
+        }
+
+        /* Hide scrollbars for specific sleek areas but allow interaction */
+        .no-scrollbar::-webkit-scrollbar {
+            display: none;
+        }
+
+        .no-scrollbar {
+            -ms-overflow-style: none;
+            scrollbar-width: none;
+        }
+
+        /* Visualizer Memory block */
+        .memory-block {
+            width: 14px;
+            height: 14px;
+            border-radius: 2px;
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            border: 1px solid rgba(0, 0, 0, 0.05);
+        }
+
+        .block-free {
+            background-color: #f1f5f9;
+        }
+
+        .block-used {
+            background-color: #3b82f6;
+            box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+        }
+
+        .block-highlight {
+            background-color: #10b981;
+            transform: scale(1.2);
+        }
+
+        .selected-row {
+            background-color: #eff6ff !important;
+            box-shadow: inset 4px 0 0 0 #2563eb;
+        }
+    </style>
+</head>
+
+<body class="h-screen w-screen overflow-hidden flex flex-col bg-white text-gray-900">
+
+    <!-- Top Navigation & Search -->
+    <header class="bg-gray-50 border-b border-gray-200 h-14 flex items-center justify-between px-4 shrink-0">
+        <div class="flex items-center gap-4 w-1/3">
+            <div class="flex gap-2">
+                <!-- 4. STACK: Back Button -->
+                <button id="btn-back"
+                    class="p-1.5 rounded bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50 transition-colors shadow-sm"
+                    title="Back (Stack)">
+                    <i class="ph ph-caret-left text-lg text-gray-600"></i>
+                </button>
+                <button id="btn-up"
+                    class="p-1.5 rounded bg-white border border-gray-200 hover:bg-gray-100 disabled:opacity-50 transition-colors shadow-sm"
+                    title="Up Directory">
+                    <i class="ph ph-arrow-u-up-left text-lg text-gray-600"></i>
+                </button>
+            </div>
+            <div id="breadcrumb"
+                class="text-sm font-medium flex items-center overflow-x-auto no-scrollbar whitespace-nowrap text-gray-500 max-w-[400px]">
+                <!-- Breadcrumbs injected here -->
+            </div>
+        </div>
+
+        <div class="w-1/3 flex justify-center">
+            <div class="flex flex-col items-center">
+                <div
+                    class="font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-emerald-600 flex items-center gap-2 tracking-wide text-lg">
+                    <i class="ph-fill ph-hard-drives text-blue-600"></i> Files
+                </div>
+            </div>
+        </div>
+
+        <div class="w-1/3 flex justify-end">
+            <!-- 7. SEARCHING: Input -->
+            <div class="relative w-64">
+                <i class="ph ph-magnifying-glass absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"></i>
+                <input type="text" id="search-input" placeholder="Search Files"
+                    class="w-full bg-white border border-gray-300 rounded-full py-1.5 pl-9 pr-4 text-sm focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all shadow-sm text-gray-800 placeholder-gray-400">
+            </div>
+        </div>
+    </header>
+
+    <div class="flex flex-1 overflow-hidden">
+        <!-- Left Sidebar: Tree View -->
+        <aside class="w-64 bg-gray-50/50 border-r border-gray-200 flex flex-col shrink-0">
+            <div
+                class="p-3 text-xs font-semibold text-gray-500 tracking-wider uppercase flex justify-between items-center">
+                <span>Directory Tree</span>
+                <i class="ph ph-tree-structure text-gray-400 text-lg" title="Tree Data Structure"></i>
+            </div>
+            <div id="tree-view" class="flex-1 overflow-y-auto p-2 text-sm">
+                <!-- Tree injected here -->
+            </div>
+        </aside>
+
+        <!-- Main Content: File List (Array/Sorting) -->
+        <main class="flex-1 flex flex-col bg-white overflow-hidden relative">
+            <div class="flex justify-between items-center p-4 border-b border-gray-200">
+                <h2 id="current-dir-name" class="text-xl font-semibold text-gray-800">/root</h2>
+                <div class="flex gap-2">
+                    <button id="btn-new-file"
+                        class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-sm font-medium transition-colors flex items-center gap-2 shadow-sm">
+                        <i class="ph ph-plus-circle text-lg"></i> New File
+                    </button>
+                    <button id="btn-new-folder"
+                        class="bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-1.5 rounded text-sm font-medium transition-colors flex items-center gap-2 shadow-sm">
+                        <i class="ph ph-folder-plus text-lg"></i> New Folder
+                    </button>
+                    <!-- GRAPH: Shortcut creation -->
+                    <button id="btn-new-link"
+                        class="bg-white border border-gray-300 hover:bg-gray-50 text-purple-600 px-3 py-1.5 rounded text-sm font-medium transition-colors flex items-center gap-2 shadow-sm"
+                        title="Create Symbolic Link (Graph)">
+                        <i class="ph ph-link text-lg"></i> Shortcut
+                    </button>
+                </div>
+            </div>
+
+            <div class="flex-1 overflow-y-auto">
+                <table class="w-full text-left border-collapse">
+                    <thead class="bg-gray-50 sticky top-0 backdrop-blur-sm z-10 border-b border-gray-200">
+                        <!-- 7. SORTING: Headers -->
+                        <tr>
+                            <th class="p-3 text-xs font-semibold text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-800 transition-colors group"
+                                onclick="fs.sortBy('name')">
+                                Name <i
+                                    class="ph ph-arrows-down-up opacity-0 group-hover:opacity-100 transition-opacity"></i>
+                            </th>
+                            <th class="p-3 text-xs font-semibold text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-800 transition-colors group"
+                                onclick="fs.sortBy('size')">
+                                Size <i
+                                    class="ph ph-arrows-down-up opacity-0 group-hover:opacity-100 transition-opacity"></i>
+                            </th>
+                            <th class="p-3 text-xs font-semibold text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-800 transition-colors group"
+                                onclick="fs.sortBy('type')">
+                                Type
+                            </th>
+                            <th class="p-3 text-xs font-semibold text-gray-500 uppercase tracking-wider cursor-pointer hover:text-gray-800 transition-colors group"
+                                onclick="fs.sortBy('date')">
+                                Date Modified <i
+                                    class="ph ph-arrows-down-up opacity-0 group-hover:opacity-100 transition-opacity"></i>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody id="file-list-body" class="text-sm divide-y divide-gray-100">
+                        <!-- 6. ARRAY: File entries mapped here -->
+                    </tbody>
+                </table>
+                <div id="empty-state" class="hidden flex-col items-center justify-center h-64 text-gray-400">
+                    <i class="ph ph-folder-open text-6xl mb-4 opacity-50"></i>
+                    <p>Folder is empty</p>
+                </div>
+            </div>
+        </main>
+
+        <!-- Right Sidebar: System Internals (Queue, Linked List) -->
+        <aside class="w-80 bg-gray-50 border-l border-gray-200 flex flex-col shrink-0">
+            <!-- 3. QUEUE: Job Management -->
+            <div class="flex-1 flex flex-col bg-white">
+                <div class="p-3 text-xs font-semibold text-gray-500 tracking-wider uppercase flex justify-between items-center bg-gray-100/50 border-b border-gray-100">
+                    <span>I/O Job Queue</span>
+                    <i class="ph ph-queue text-gray-400 text-lg" title="Queue Data Structure"></i>
+                </div>
+                <div id="queue-list" class="flex-1 overflow-y-auto p-3 space-y-2">
+                    <!-- Queue items injected here -->
+                </div>
+            </div>
+
+            <!-- 5. LINKED LIST: Memory Management Overview -->
+            <div class="p-5 flex flex-col bg-white border-t border-gray-200 shadow-[0_-4px_10px_rgba(0,0,0,0.02)] z-10">
+                <div class="flex items-center justify-between mb-4">
+                    <div class="flex items-center gap-2">
+                        <i class="ph ph-hard-drives text-emerald-500 text-xl drop-shadow-sm"></i>
+                        <span class="text-sm font-bold text-gray-800">Storage Array</span>
+                    </div>
+                    <button onclick="formatDisk()" class="text-[10px] text-red-500 hover:bg-red-50 px-2 py-1 rounded border border-red-100 transition-colors uppercase font-bold tracking-wider" title="Wipe all data">Format</button>
+                </div>
+                
+                <div class="bg-gray-50 rounded-xl p-4 border border-gray-200 mb-4 shadow-inner">
+                    <div class="flex justify-between text-xs text-gray-500 mb-1 font-semibold uppercase tracking-wider">
+                        <span>Capacity Usage</span>
+                    </div>
+                    <div id="memory-stats" class="text-xl font-black text-gray-800 tracking-tight">0/2048 Blocks</div>
+                    <div id="memory-stats-mb" class="text-xs text-gray-400 mt-1 font-mono">0.0MB / 1048MB</div>
+                </div>
+
+                <button onclick="openMemoryPage()" class="w-full bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 py-3 rounded-xl text-sm font-bold transition-all hover:shadow flex items-center justify-center gap-2 group">
+                    <i class="ph ph-grid-four text-lg group-hover:drop-shadow-sm transition-all"></i> Open Linked List Map
+                </button>
+            </div>
+        </aside>
+    </div>
+
+    <!-- Modal Overlay -->
+    <div id="modal"
+        class="fixed inset-0 bg-gray-900/40 backdrop-blur-sm hidden items-center justify-center z-50 transition-opacity">
+        <div class="bg-white rounded-xl border border-gray-200 p-6 w-96 shadow-2xl transform scale-95 transition-transform"
+            id="modal-content">
+            <h3 id="modal-title" class="text-xl font-semibold mb-4 text-gray-800">Create</h3>
+            <input type="text" id="modal-input-name"
+                class="w-full bg-white border border-gray-300 rounded p-2 text-gray-800 mb-4 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none shadow-sm"
+                placeholder="Name...">
+            <div id="modal-size-container" class="mb-4">
+                <label class="text-xs text-gray-500 block mb-1 font-medium">Automatic Size Detection</label>
+                <div class="mt-1 flex items-center gap-3">
+                    <input type="file" id="modal-file-input" class="hidden">
+                    <button onclick="document.getElementById('modal-file-input').click()"
+                        class="bg-blue-50 text-blue-600 px-3 py-2 rounded border border-blue-100 hover:bg-blue-100 transition-colors text-xs font-medium flex items-center gap-2">
+                        <i class="ph ph-upload-simple"></i> Choose File
+                    </button>
+                    <div class="text-xs text-gray-400">
+                        Detected: <span id="modal-size-val" class="font-mono font-bold text-gray-600">--</span>
+                    </div>
+                </div>
+            </div>
+
+            <div id="modal-dir-container" class="mb-4 hidden">
+                <label class="text-xs text-gray-500 block mb-1 font-medium italic">Root context detected: Select
+                    Destination Folder</label>
+                <select id="modal-input-dir"
+                    class="w-full bg-white border border-gray-300 rounded p-1.5 text-xs text-gray-700 focus:outline-none focus:border-blue-500">
+                    <!-- Folders injected here -->
+                </select>
+            </div>
+            <div class="flex justify-end gap-2">
+                <button onclick="closeModal()"
+                    class="px-4 py-2 rounded text-gray-600 hover:bg-gray-100 font-medium transition-colors border border-transparent hover:border-gray-200">Cancel</button>
+                <button id="modal-submit"
+                    class="px-4 py-2 rounded bg-blue-600 hover:bg-blue-700 text-white font-medium transition-colors shadow-sm">Create</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Modal -->
+    <div id="editor-modal"
+        class="fixed inset-0 bg-gray-900/60 backdrop-blur-md hidden items-center justify-center z-50 transition-opacity">
+        <div
+            class="bg-white rounded-2xl border border-gray-200 p-0 w-[600px] max-w-[90vw] h-[500px] shadow-2xl flex flex-col overflow-hidden transform scale-100 transition-transform">
+            <div class="p-4 border-b border-gray-100 bg-gray-50 flex items-center justify-between">
+                <div>
+                    <h3 id="editor-title" class="text-lg font-bold text-gray-800">Edit File</h3>
+                    <p id="editor-subtitle" class="text-[10px] text-gray-400 uppercase tracking-widest font-bold">
+                        Content Editor</p>
+                </div>
+                <button onclick="closeEditor()"
+                    class="p-2 hover:bg-gray-200 rounded-full transition-colors text-gray-500">
+                    <i class="ph ph-x text-xl"></i>
+                </button>
+            </div>
+            <textarea id="editor-content"
+                class="flex-1 p-6 font-mono text-sm focus:outline-none resize-none bg-white text-gray-800"
+                placeholder="Start typing file contents..."></textarea>
+            <div class="p-4 bg-gray-50/50 border-t border-gray-200 flex justify-between items-center shrink-0">
+                <div class="text-xs text-gray-500 font-medium">
+                    Content Size: <span id="editor-size" class="text-blue-600 font-bold">0 B</span>
+                </div>
+                <div class="flex gap-2">
+                    <button onclick="closeEditor()"
+                        class="px-5 py-2 rounded-lg text-gray-600 hover:bg-gray-200 font-semibold transition-all">Discard</button>
+                    <button id="editor-save"
+                        class="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-all shadow-lg shadow-blue-200">Save
+                        Changes</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Memory Linked List Paged Overlay -->
+    <div id="memory-modal"
+        class="fixed inset-0 bg-gray-100 hidden flex-col z-[60] transition-opacity">
+        
+        <!-- Header -->
+        <div class="h-[72px] bg-white border-b border-gray-200 px-8 flex items-center justify-between shrink-0 shadow-sm z-10">
+            <div class="flex items-center gap-4">
+                <div class="w-12 h-12 bg-emerald-50 border border-emerald-100 rounded-xl flex items-center justify-center text-emerald-600 shadow-inner">
+                    <i class="ph ph-link-break text-2xl drop-shadow-sm"></i>
+                </div>
+                <div>
+                    <h2 class="text-xl font-bold text-gray-800 leading-tight">Linked List Physical Allocation</h2>
+                    <p class="text-xs text-gray-500 font-bold uppercase tracking-widest mt-0.5">Real-time Sector Map Simulation</p>
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-6">
+                <!-- Legend -->
+                <div class="text-xs text-gray-500 flex gap-5 font-bold uppercase tracking-wider bg-white px-5 py-2.5 rounded-xl border border-gray-200 shadow-sm">
+                    <div class="flex items-center gap-2">
+                        <div class="w-3.5 h-3.5 bg-slate-100 border border-slate-300 rounded shadow-inner"></div> Free Sector
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <div class="w-3.5 h-3.5 bg-blue-500 border border-blue-600 rounded shadow-inner"></div> <span class="text-blue-700">Allocated</span>
+                    </div>
+                </div>
+                
+                <button onclick="closeMemoryPage()"
+                    class="bg-white border border-gray-200 hover:bg-gray-50 hover:border-gray-300 text-gray-700 px-5 py-2.5 rounded-xl text-sm font-bold transition-all flex items-center gap-2 shadow-sm">
+                    <i class="ph ph-x-circle text-lg"></i> Close Dashboard
+                </button>
+            </div>
+        </div>
+
+        <!-- Grid Container -->
+        <div class="flex-1 overflow-y-auto p-8 flex justify-center items-start">
+            <div id="memory-grid" class="flex flex-wrap gap-[3px] content-start w-full max-w-7xl mx-auto rounded-2xl bg-white p-8 shadow-xl border border-gray-200">
+                <!-- Blocks injected here -->
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Utilities
+        const generateId = () => Math.random().toString(36).substr(2, 9);
+        const formatDate = (date) => new Intl.DateTimeFormat('en-US', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date);
+        const formatSize = (bytes) => {
+            if (bytes === 0) return '0 B';
+            if (!bytes) return '--';
+            if (bytes < 1024) return bytes + ' B';
+            return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : (bytes / 1024).toFixed(1) + ' KB';
+        };
+
+        // ==========================================
+        // 5. LINKED LIST: Disk Memory Management
+        // ==========================================
+        class MemoryBlock {
+            constructor(id) {
+                this.id = id;
+                this.isFree = true;
+                this.next = null; // Pointer to next block
+                this.fileId = null;
+            }
+        }
+
+        class DiskMemoryList {
+            constructor(totalBlocks) {
+                this.head = null;
+                this.totalBlocks = totalBlocks;
+                this.usedBlocks = 0;
+                this.blocksMap = new Map(); // Quick DOM reference
+                this.initialize(totalBlocks);
+            }
+
+            initialize(count) {
+                let current = null;
+                for (let i = 0; i < count; i++) {
+                    const block = new MemoryBlock(i);
+                    this.blocksMap.set(i, block);
+                    if (!this.head) {
+                        this.head = block;
+                        current = this.head;
+                    } else {
+                        current.next = block;
+                        current = block;
+                    }
+                }
+            }
+
+            // Allocate blocks non-contiguously (demonstrating linked list power)
+            allocate(fileId, sizeBytes) {
+                const blockSize = 524288; // 512 KB per block cluster
+                const blocksNeeded = Math.max(1, Math.ceil(sizeBytes / blockSize));
+                if (this.totalBlocks - this.usedBlocks < blocksNeeded) return false; // Out of memory
+
+                let allocatedCount = 0;
+                let current = this.head;
+                let fileHeadBlock = null;
+
+                // Traverse linked list to find free blocks
+                while (current !== null && allocatedCount < blocksNeeded) {
+                    if (current.isFree) {
+                        current.isFree = false;
+                        current.fileId = fileId;
+                        this.usedBlocks++;
+                        allocatedCount++;
+
+                        // Link blocks internally for the file (FAT-like concept)
+                        if (!fileHeadBlock) fileHeadBlock = current;
+                        // For simplicity in this visualization, we just mark them used.
+                    }
+                    current = current.next;
+                }
+                updateUIMemory();
+                saveToStorage();
+                return true;
+            }
+
+            free(fileId) {
+                let current = this.head;
+                while (current !== null) {
+                    if (current.fileId === fileId) {
+                        current.isFree = true;
+                        current.fileId = null;
+                        this.usedBlocks--;
+                    }
+                    current = current.next;
+                }
+                updateUIMemory();
+                saveToStorage();
+            }
+        }
+
+        const diskMemory = new DiskMemoryList(2048); // Increased to 2048 blocks (1048 MB total simulated)
+
+        // ==========================================
+        // 3. QUEUE: Job Management System
+        // ==========================================
+        class JobQueue {
+            constructor() {
+                this.queue = [];
+                this.isProcessing = false;
+
+                // Safe Tab ID generation
+                this.tabId = Math.random().toString(36).substr(2, 6);
+            }
+
+            enqueue(job) {
+                job.id = generateId();
+                job.tab = this.tabId;
+                this.queue.push(job);
+                saveToStorage();
+                updateUIQueue();
+                if (!this.isProcessing) this.processNext();
+            }
+
+            async processNext() {
+                const myJob = this.queue.find(j => j.tab === this.tabId);
+                if (!myJob) {
+                    this.isProcessing = false;
+                    saveToStorage();
+                    updateUIQueue();
+                    return;
+                }
+
+                this.isProcessing = true;
+                myJob.active = true;
+                saveToStorage();
+                updateUIQueue();
+
+                // Fast simulated processing time (capped at 150ms max for snappy UI)
+                const processingDelay = Math.min(150, 50 + (myJob.size || 0) * 0.0001);
+                await new Promise(r => setTimeout(r, processingDelay));
+
+                if (myJob.execute) myJob.execute();
+
+                // Remove job
+                this.queue = this.queue.filter(j => j.id !== myJob.id);
+                updateUIQueue();
+                this.processNext();
+            }
+        }
+        const sysQueue = new JobQueue();
+
+        // ==========================================
+        // 1. TREE: File System Nodes
+        // 6. ARRAY: File Metadata Table
+        // 2. GRAPH: Symbolic Links
+        // ==========================================
+        class FileNode {
+            constructor(name, isFolder, parent = null, size = 0, targetId = null) {
+                this.id = generateId();
+                this.name = name;
+                this.isFolder = isFolder;
+                this.parent = parent;
+                this.children = []; // Tree edges
+                this.size = isFolder ? 0 : size;
+                this.date = new Date();
+                this.content = ''; // New: file content
+
+                // Graph mapping: if targetId exists, this is a symlink edge
+                this.targetId = targetId;
+                this.isSymlink = !!targetId;
+            }
+
+            get path() {
+                let p = '';
+                let curr = this;
+                while (curr) {
+                    p = '/' + curr.name + p;
+                    curr = curr.parent;
+                }
+                return p.replace('//', '/');
+            }
+        }
+
+        class FileSystem {
+            constructor() {
+                this.root = new FileNode('root', true);
+                this.currentDir = this.root;
+                // Array: Flat metadata map for O(1) lookups and Array sorting/searching
+                this.fileMetadata = new Map();
+                this.fileMetadata.set(this.root.id, this.root);
+
+                this.sortColumn = 'name';
+                this.sortAsc = true;
+            }
+
+            initDummyData() {
+                // System now starts fresh
+            }
+
+            createNode(name, isFolder, parent, size = 0, targetId = null) {
+                const node = new FileNode(name, isFolder, parent, size, targetId);
+                parent.children.push(node);
+                this.fileMetadata.set(node.id, node);
+                this.updateFolderSizes(parent);
+                saveToStorage();
+                return node;
+            }
+
+            deleteNode(id) {
+                const node = this.fileMetadata.get(id);
+                if (!node || node === this.root) return;
+
+                // Free memory
+                if (!node.isFolder && !node.isSymlink) diskMemory.free(id);
+
+                // Remove from tree
+                node.parent.children = node.parent.children.filter(c => c.id !== id);
+
+                // Remove from Array/Map
+                const removeRecursive = (n) => {
+                    this.fileMetadata.delete(n.id);
+                    n.children.forEach(removeRecursive);
+                };
+                removeRecursive(node);
+
+                this.updateFolderSizes(node.parent);
+                saveToStorage();
+                updateUI();
+            }
+
+            updateFolderSizes(node) {
+                let curr = node;
+                while (curr) {
+                    if (curr.isFolder) {
+                        curr.size = curr.children.reduce((total, child) => total + (child.size || 0), 0);
+                    }
+                    curr = curr.parent;
+                }
+            }
+
+            recalculateAllFolderSizes(node = this.root) {
+                if (!node) return 0;
+                if (!node.isFolder) return node.size || 0;
+                
+                let total = 0;
+                node.children.forEach(child => {
+                    total += this.recalculateAllFolderSizes(child);
+                });
+                
+                node.size = total;
+                return total;
+            }
+
+            renameNode(id, newName) {
+                const node = this.fileMetadata.get(id);
+                if (node) {
+                    node.name = newName;
+                    node.date = new Date();
+                    saveToStorage();
+                    updateUI();
+                }
+            }
+
+            updateFileContent(id, newContent) {
+                const node = this.fileMetadata.get(id);
+                if (node && !node.isFolder) {
+                    const newSize = newContent.length; // Exact bytes!
+
+                    // Update memory allocation if size changed
+                    diskMemory.free(id);
+                    if (diskMemory.allocate(id, newSize)) {
+                        node.content = newContent;
+                        node.size = newSize;
+                        node.date = new Date();
+                        this.updateFolderSizes(node.parent);
+                        saveToStorage();
+                        updateUI();
+                        return true;
+                    } else {
+                        // Revert to old if no space? Or just alert?
+                        diskMemory.allocate(id, oldSize);
+                        return false;
+                    }
+                }
+                return false;
+            }
+
+            // 7. SORTING algorithm implementation
+            getSortedAndFilteredFiles(searchQuery = '') {
+                // Convert Map to Array for sorting
+                let files = Array.from(this.currentDir.children);
+
+                // 7. SEARCHING algorithm (linear scan through Array elements)
+                if (searchQuery) {
+                    files = Array.from(this.fileMetadata.values()).filter(f =>
+                        f !== this.root &&
+                        f.name.toLowerCase().includes(searchQuery.toLowerCase())
+                    );
+                }
+
+                return files.sort((a, b) => {
+                    let valA, valB;
+                    switch (this.sortColumn) {
+                        case 'name': valA = a.name.toLowerCase(); valB = b.name.toLowerCase(); break;
+                        case 'size': valA = a.size; valB = b.size; break;
+                        case 'type': valA = a.isFolder ? 0 : (a.isSymlink ? 1 : 2); valB = b.isFolder ? 0 : (b.isSymlink ? 1 : 2); break;
+                        case 'date': valA = a.date.getTime(); valB = b.date.getTime(); break;
+                        default: valA = a.name; valB = b.name;
+                    }
+
+                    // Folders always first unless sorting by type/size specifically
+                    if (this.sortColumn === 'name') {
+                        if (a.isFolder && !b.isFolder) return -1;
+                        if (!a.isFolder && b.isFolder) return 1;
+                    }
+
+                    if (valA < valB) return this.sortAsc ? -1 : 1;
+                    if (valA > valB) return this.sortAsc ? 1 : -1;
+                    return 0;
+                });
+            }
+
+            sortBy(col) {
+                if (this.sortColumn === col) this.sortAsc = !this.sortAsc;
+                else { this.sortColumn = col; this.sortAsc = true; }
+                updateUIMain();
+            }
+
+            // Resolve Graph edge (Symlink)
+            resolveNode(node) {
+                if (node.isSymlink && node.targetId) {
+                    return this.fileMetadata.get(node.targetId) || node; // Follow edge
+                }
+                return node;
+            }
+        }
+
+        const fs = new FileSystem();
+
+        // ==========================================
+        // PERSISTENCE & REALTIME SYNC (Ultimate Silent Mode)
+        // ==========================================
+        const API_BASE = 'http://localhost:3000/api';
+
+        async function saveToStorage() {
+            const nodes = Array.from(fs.fileMetadata.values()).map(n => ({
+                id: n.id,
+                name: n.name,
+                isFolder: n.isFolder,
+                parentId: n.parent ? n.parent.id : null,
+                size: n.size,
+                date: n.date.toISOString(),
+                targetId: n.targetId,
+                content: n.content
+            }));
+
+            const memory = [];
+            let curr = diskMemory.head;
+            while (curr) {
+                memory.push({ id: curr.id, isFree: curr.isFree, fileId: curr.fileId });
+                curr = curr.next;
+            }
+
+            const payload = {
+                files: nodes,
+                memory: memory,
+                queue: {
+                    jobs: sysQueue.queue.map(j => ({ id: j.id, name: j.name, size: j.size, tab: j.tab, active: j.active })),
+                    isProcessing: sysQueue.isProcessing
+                },
+                meta: {
+                    currentDirId: fs.currentDir ? fs.currentDir.id : null,
+                    editingNodeId: editingNodeId
+                }
+            };
+
+            fetch(`${API_BASE}/save`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            }).catch(e => { /* Silently allow failed fetches (e.g. computer sleeping) to preserve app UX */ });
+        }
+
+        let lastKnownStateHash = '';
+
+        async function loadFromStorage(syncView = true) {
+            if (!navigator.onLine) return false; // Prevent suspended network errors on PC sleep
+            try {
+                const res = await fetch(`${API_BASE}/init`, { method: 'POST' });
+                const json = await res.json();
+                if (!json.success || !json.data) return false;
+
+                const currentStateHash = JSON.stringify(json.data);
+                if (currentStateHash === lastKnownStateHash) return false; // Unchanged, ignore processing
+                lastKnownStateHash = currentStateHash;
+
+                const { files, memory, queue, meta } = json.data;
+                const nodesData = files || [];
+                const memoryData = memory || [];
+
+                if (nodesData.length === 0) return false;
+
+                // Sync Editor State
+                if (meta.editingNodeId) {
+                    setTimeout(() => openEditor(null, meta.editingNodeId), 300);
+                }
+
+                // Sync Queue UI Data
+                const incomingJobs = queue.jobs || [];
+                sysQueue.queue = incomingJobs.map(ij => {
+                    const localJob = sysQueue.queue.find(lj => lj.id === ij.id);
+                    if (localJob) {
+                        localJob.active = ij.active;
+                        return localJob;
+                    }
+                    return ij;
+                });
+                sysQueue.isProcessing = queue.isProcessing || false;
+
+                fs.fileMetadata.clear();
+                const nodeMap = new Map();
+
+                nodesData.forEach(n => {
+                    const node = new FileNode(n.name, n.isFolder, null, n.size, n.targetId);
+                    node.id = n.id;
+                    node.date = new Date(n.date);
+                    node.content = n.content || '';
+                    nodeMap.set(node.id, node);
+                    fs.fileMetadata.set(node.id, node);
+                });
+
+                nodesData.forEach(n => {
+                    const node = nodeMap.get(n.id);
+                    if (n.parentId) {
+                        const parent = nodeMap.get(n.parentId);
+                        if (parent) {
+                            node.parent = parent;
+                            parent.children.push(node);
+                        }
+                    } else if (n.name === 'root') {
+                        fs.root = node;
+                    }
+                });
+
+                const targetDirId = meta.currentDirId;
+                if (syncView && targetDirId && nodeMap.has(targetDirId)) {
+                    fs.currentDir = nodeMap.get(targetDirId);
+                } else if (!syncView && fs.currentDir && nodeMap.has(fs.currentDir.id)) {
+                    fs.currentDir = nodeMap.get(fs.currentDir.id);
+                } else {
+                    fs.currentDir = fs.root;
+                }
+
+                // Sync Linked List Memory State
+                let curr = diskMemory.head;
+                let used = 0;
+                memoryData.forEach(m => {
+                    if (curr) {
+                        curr.isFree = m.isFree;
+                        curr.fileId = m.fileId;
+                        if (!m.isFree) used++;
+                        curr = curr.next;
+                    }
+                });
+                diskMemory.usedBlocks = used;
+
+                // Sync Case: If a file was manually deleted in MongoDB Compass, cleanup orphaned Linked List blocks
+                let cleanupCurr = diskMemory.head;
+                let cleanedUsed = 0;
+                while (cleanupCurr) {
+                    if (!cleanupCurr.isFree && cleanupCurr.fileId !== 'temp' && !nodeMap.has(cleanupCurr.fileId)) {
+                        cleanupCurr.isFree = true;
+                        cleanupCurr.fileId = null;
+                    }
+                    if (!cleanupCurr.isFree) cleanedUsed++;
+                    cleanupCurr = cleanupCurr.next;
+                }
+                diskMemory.usedBlocks = cleanedUsed;
+
+                // Self-Healing: Reconstruct memory map if DB state is out of sync (0 blocks but files exist)
+                if (memoryData.length === 0 && Array.from(nodeMap.values()).some(n => !n.isFolder && n.size > 0)) {
+                    nodeMap.forEach(node => {
+                        if (!node.isFolder && node.size > 0) {
+                            diskMemory.allocate(node.id, node.size);
+                        }
+                    });
+                    saveToStorage(); // Persist the repaired memory map
+                }
+
+                // Deep sync all folder sizes recursively
+                fs.recalculateAllFolderSizes();
+
+                return true;
+            } catch (e) {
+                return false;
+            }
+        }
+
+        // 1. Initial Load Boot
+        setTimeout(async () => {
+            if (!(await loadFromStorage())) {
+                fs.initDummyData();
+            }
+            updateUI();
+            updateUIMemory();
+            updateUIQueue();
+            sysQueue.processNext();
+        }, 300);
+
+        // 2. Real-time Background Polling Synchronization (Mongo/Node)
+        setInterval(async () => {
+            if (await loadFromStorage(false)) {
+                updateUI();
+                updateUIMemory();
+                updateUIQueue();
+            }
+        }, 1000);
+
+        // ==========================================
+        // 4. STACK: Navigation History
+        // ==========================================
+        class NavigationStack {
+            constructor() {
+                this.history = []; // Array used as a Stack
+            }
+
+            push(dirNode) {
+                this.history.push(dirNode);
+                updateUIHeaders();
+            }
+
+            pop() {
+                if (this.history.length > 0) {
+                    const dir = this.history.pop();
+                    updateUIHeaders();
+                    return dir;
+                }
+                return null;
+            }
+
+            peek() {
+                return this.history[this.history.length - 1];
+            }
+            clear() { this.history = []; updateUIHeaders(); }
+        }
+        const navStack = new NavigationStack();
+
+        // ==========================================
+        // UI INTERACTION & RENDERING
+        // ==========================================
+
+        let selectedNodeId = null;
+
+        function changeDir(targetNode, pushToStack = true) {
+            const actualNode = fs.resolveNode(targetNode);
+            if (!actualNode || !actualNode.isFolder) return;
+
+            if (pushToStack) {
+                navStack.push(fs.currentDir); // Push current to stack before navigating
+            }
+            fs.currentDir = actualNode;
+            document.getElementById('search-input').value = ''; // clear search
+            selectedNodeId = null;
+            saveToStorage();
+            updateUI();
+        }
+
+        function goBack() {
+            const prevDir = navStack.pop();
+            if (prevDir) {
+                fs.currentDir = prevDir;
+                selectedNodeId = null;
+                saveToStorage();
+                updateUI();
+            }
+        }
+
+        function goUp() {
+            if (fs.currentDir.parent) {
+                navStack.push(fs.currentDir);
+                fs.currentDir = fs.currentDir.parent;
+                selectedNodeId = null;
+                saveToStorage();
+                updateUI();
+            }
+        }
+
+        // --- Render Functions ---
+
+        function updateUI() {
+            updateUITree();
+            updateUIMain();
+            updateUIHeaders();
+        }
+
+        function updateUITree() {
+            const container = document.getElementById('tree-view');
+
+            function buildTreeHTML(node, depth = 0) {
+                if (!node.isFolder && !node.isSymlink) return '';
+
+                const isCurrent = node === fs.currentDir;
+                const indent = depth * 12;
+
+                let icon = 'ph-folder';
+                if (node.isSymlink) icon = 'ph-folder-dashed text-purple-500';
+                else if (isCurrent) icon = 'ph-folder-open text-blue-600';
+                else icon = 'ph-folder-fill text-gray-400';
+
+                let html = `
+                    <div class="flex items-center gap-2 py-1.5 px-2 hover:bg-gray-100 rounded cursor-pointer transition-colors ${isCurrent ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-700'}" 
+                         style="padding-left: ${indent + 8}px"
+                         onclick="changeDir(fs.fileMetadata.get('${node.id}'))">
+                        <i class="ph ${icon} text-lg shrink-0"></i>
+                        <span class="truncate">${node.name}</span>
+                    </div>
+                `;
+
+                if (node.isFolder) {
+                    node.children.forEach(child => {
+                        html += buildTreeHTML(child, depth + 1);
+                    });
+                }
+                return html;
+            }
+
+            container.innerHTML = buildTreeHTML(fs.root);
+        }
+
+        function updateUIMain() {
+            const tbody = document.getElementById('file-list-body');
+            const emptyState = document.getElementById('empty-state');
+            const searchQuery = document.getElementById('search-input').value;
+
+            const files = fs.getSortedAndFilteredFiles(searchQuery);
+
+            if (files.length === 0) {
+                tbody.innerHTML = '';
+                emptyState.classList.remove('hidden');
+                emptyState.classList.add('flex');
+            } else {
+                emptyState.classList.add('hidden');
+                emptyState.classList.remove('flex');
+
+                tbody.innerHTML = files.map(file => {
+                    const isSelected = selectedNodeId === file.id;
+                    const resolvedNode = fs.resolveNode(file);
+
+                    let icon = '';
+                    let color = 'text-gray-400';
+                    let typeText = '';
+
+                    if (file.isSymlink) {
+                        const targetExists = fs.fileMetadata.has(file.targetId);
+                        if (targetExists) {
+                            icon = resolvedNode.isFolder ? 'ph-folder-dashed' : 'ph-file-dashed';
+                            color = 'text-purple-500';
+                            typeText = 'Shortcut';
+                        } else {
+                            icon = 'ph-link-break';
+                            color = 'text-red-400';
+                            typeText = 'Broken Shortcut';
+                        }
+                    } else if (file.isFolder) {
+                        icon = 'ph-folder-fill';
+                        color = 'text-blue-500';
+                        typeText = 'Folder';
+                    } else {
+                        icon = 'ph-file-text';
+                        if (file.name.endsWith('.pdf')) { icon = 'ph-file-pdf'; color = 'text-red-500'; }
+                        else if (file.name.endsWith('.jpg')) { icon = 'ph-image'; color = 'text-emerald-500'; }
+                        else if (file.name.endsWith('.sys')) { icon = 'ph-gear'; color = 'text-gray-500'; }
+                        typeText = 'File';
+                    }
+
+                    return `
+                        <tr class="border-b border-gray-100 cursor-pointer transition-colors ${isSelected ? 'selected-row' : 'hover:bg-gray-50'}" 
+                            onclick="selectFile('${file.id}')"
+                            ondblclick="handleDoubleClick('${file.id}')">
+                            <td class="p-3">
+                                <div class="flex items-center gap-3">
+                                    <i class="ph ${icon} ${color} text-xl"></i>
+                                    <span class="font-medium ${isSelected ? 'text-blue-900' : 'text-gray-800'}">
+                                        ${file.name}
+                                        ${file.isSymlink ? `<i class="ph ph-arrow-u-up-right text-xs ml-1 text-gray-400"></i>` : ''}
+                                    </span>
+                                </div>
+                            </td>
+                            <td class="p-3 text-gray-500 mono text-xs">${formatSize(file.size)}</td>
+                            <td class="p-3 text-gray-500 text-xs">${typeText}</td>
+                            <td class="p-3 text-gray-500 text-xs">${formatDate(file.date)}</td>
+                            <td class="p-3 text-right">
+                                <div class="flex items-center justify-end gap-1">
+                                    ${file.isSymlink ? `
+                                        <button onclick="locateTarget(event, '${file.id}')" class="text-purple-400 hover:text-purple-600 transition-colors p-1" title="Go to Target">
+                                            <i class="ph ph-crosshair text-lg"></i>
+                                        </button>
+                                    ` : ''}
+                                    ${!file.isFolder && !file.isSymlink ? `
+                                        <button onclick="openEditor(event, '${file.id}')" class="text-gray-400 hover:text-blue-500 transition-colors p-1" title="Edit Content">
+                                            <i class="ph ph-note-pencil text-lg"></i>
+                                        </button>
+                                    ` : ''}
+                                    <button onclick="openRename(event, '${file.id}')" class="text-gray-400 hover:text-emerald-500 transition-colors p-1" title="Rename">
+                                        <i class="ph ph-cursor-text text-lg"></i>
+                                    </button>
+                                    <button onclick="deleteFile(event, '${file.id}')" class="text-gray-400 hover:text-red-500 transition-colors p-1" title="Delete">
+                                        <i class="ph ph-trash text-lg"></i>
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+            }
+        }
+
+        function updateUIHeaders() {
+            // Stack tracking
+            document.getElementById('btn-back').disabled = navStack.history.length === 0;
+            document.getElementById('btn-up').disabled = fs.currentDir === fs.root;
+
+            // Path breadcrumbs
+            const pathParts = fs.currentDir.path.split('/').filter(Boolean);
+            let bcHTML = `<span class="text-blue-600 cursor-pointer hover:underline font-medium" onclick="navToRoot()">root</span>`;
+            if (pathParts.length > 0 && pathParts[0] !== 'root') pathParts.unshift('root'); // ensure root is there
+
+            const breadcrumbEl = document.getElementById('breadcrumb');
+            breadcrumbEl.innerHTML = pathParts.map((part, i) => {
+                if (i === 0) return bcHTML;
+                return `<i class="ph ph-caret-right text-xs text-gray-400 mx-1"></i><span class="${i === pathParts.length - 1 ? 'text-gray-800 font-semibold' : 'text-blue-600 cursor-pointer hover:underline font-medium'}">${part}</span>`;
+            }).join('');
+
+            // Auto-scroll to end of breadcrumb
+            breadcrumbEl.scrollLeft = breadcrumbEl.scrollWidth;
+
+            document.getElementById('current-dir-name').innerText = fs.currentDir.name;
+
+            // Shortcut Button State
+            const btnLink = document.getElementById('btn-new-link');
+            if (selectedNodeId) {
+                btnLink.classList.remove('opacity-50', 'pointer-events-none');
+                btnLink.classList.add('bg-purple-50', 'text-purple-700', 'border-purple-200');
+            } else {
+                btnLink.classList.add('opacity-50', 'pointer-events-none');
+                btnLink.classList.remove('bg-purple-50', 'text-purple-700', 'border-purple-200');
+            }
+        }
+        function updateUIMemory() {
+            // Update stats
+            const capacityMB = (diskMemory.totalBlocks * 524288) / (1024 * 1024);
+            const usedMB = (diskMemory.usedBlocks * 524288) / (1024 * 1024);
+            
+            const statsEl = document.getElementById('memory-stats');
+            const statsMbEl = document.getElementById('memory-stats-mb');
+            if (statsEl) statsEl.innerText = `${diskMemory.usedBlocks}/${diskMemory.totalBlocks} Blocks Used`;
+            if (statsMbEl) statsMbEl.innerText = `${usedMB.toFixed(1)}MB of ${capacityMB.toFixed(0)}MB Consumed`;
+
+            const grid = document.getElementById('memory-grid');
+            if (!grid) return; 
+
+            let html = '';
+            let current = diskMemory.head;
+            while (current) {
+                const stateClass = current.isFree ? 'block-free' : 'block-used';
+                let fileInfo = '';
+                if (current.fileId && typeof fs !== 'undefined' && fs.fileMetadata) {
+                    const file = fs.fileMetadata.get(current.fileId);
+                    if (file) fileInfo = ` (File: ${file.name})`;
+                }
+                html += `<div class="memory-block ${stateClass}" title="Block ${current.id}${fileInfo}"></div>`;
+                current = current.next;
+            }
+            grid.innerHTML = html;
+        }
+
+        function openMemoryPage() {
+            document.getElementById('memory-modal').classList.remove('hidden');
+            document.getElementById('memory-modal').classList.add('flex');
+            updateUIMemory(); 
+        }
+        
+        function closeMemoryPage() {
+            document.getElementById('memory-modal').classList.add('hidden');
+            document.getElementById('memory-modal').classList.remove('flex');
+        }
+
+        function updateUIQueue() {
+            const container = document.getElementById('queue-list');
+            const pendingJobs = sysQueue.queue.filter(j => !j.active);
+            const activeJobs = sysQueue.queue.filter(j => j.active);
+
+            if (sysQueue.queue.length === 0) {
+                container.innerHTML = `<div class="text-xs text-gray-400 text-center italic mt-4">Queue empty</div>`;
+                return;
+            }
+
+            let html = '';
+
+            // Render Active Jobs
+            activeJobs.forEach(job => {
+                html += `
+                    <div class="bg-blue-50 p-2.5 rounded-lg border border-blue-100 text-xs flex flex-col gap-1.5 shadow-sm mb-2">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2 text-blue-700 font-medium">
+                                <i class="ph ph-spinner animate-spin text-blue-600"></i>
+                                <span>${job.name}</span>
+                            </div>
+                            <span class="text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-bold uppercase tracking-tighter">Active</span>
+                        </div>
+                        <div class="w-full bg-blue-200 rounded-full h-1 mt-1 overflow-hidden">
+                            <div class="bg-blue-600 h-1 rounded-full animate-[shimmer_2s_infinite]" style="width: 100%"></div>
+                        </div>
+                    </div>
+                `;
+            });
+
+            // Render Pending Jobs
+            pendingJobs.forEach(job => {
+                html += `
+                    <div class="bg-white p-2.5 rounded-lg border border-gray-100 text-xs flex items-center justify-between shadow-sm mb-2 opacity-60">
+                        <div class="flex items-center gap-2">
+                            <i class="ph ph-hourglass-low text-gray-400"></i>
+                            <span class="truncate w-32 font-medium text-gray-600">${job.name}</span>
+                        </div>
+                        <span class="text-[10px] text-gray-400 font-bold uppercase">Queued</span>
+                    </div>
+                `;
+            });
+
+            container.innerHTML = html;
+        }
+
+        // --- Interaction Handlers ---
+
+        function selectFile(id) {
+            selectedNodeId = id;
+            updateUI(); // Full UI update to sync header button states
+        }
+
+        function handleDoubleClick(id) {
+            const rawNode = fs.fileMetadata.get(id);
+            if (!rawNode) return;
+
+            const node = fs.resolveNode(rawNode); // Automatically follow Graph Edge (Symlink)
+            if (node) {
+                if (node.isFolder) {
+                    changeDir(node);
+                } else {
+                    if (node.content && node.content.startsWith('data:')) {
+                        const lcName = node.name.toLowerCase();
+                        // 1. PDF & Images: Open natively in a beautiful isolated browser tab
+                        const isImage = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.ico'].some(ext => lcName.endsWith(ext));
+                        const isPDF = lcName.endsWith('.pdf');
+
+                        if (isPDF || isImage) {
+                            // Convert to Blob to bypass 'Security origin' blocks for data: URIs
+                            fetch(node.content)
+                                .then(res => res.blob())
+                                .then(blob => {
+                                    const blobUrl = URL.createObjectURL(blob);
+                                    window.open(blobUrl, '_blank');
+                                }).catch(() => window.open(node.content, '_blank'));
+                        } 
+                        // 2. Word Documents: Open via Google Docs bridge
+                        else if (lcName.endsWith('.doc') || lcName.endsWith('.docx')) {
+                            const a = document.createElement('a');
+                            a.href = node.content;
+                            a.download = node.name;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                            window.open('https://docs.new/', '_blank');
+                        }
+                        // 3. Excel Spreadsheets: Open via Google Sheets bridge
+                        else if (lcName.endsWith('.xls') || lcName.endsWith('.xlsx')) {
+                            const a = document.createElement('a');
+                            a.href = node.content;
+                            a.download = node.name;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                            window.open('https://sheets.new/', '_blank');
+                        }
+                        else {
+                            // Standard Download Fallback
+                            const a = document.createElement('a');
+                            a.href = node.content;
+                            a.download = node.name;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                        }
+                    } else {
+                        // It's a plain text file - Open it in the editor
+                        openEditor(null, id);
+                    }
+                }
+            }
+        }
+
+        function locateTarget(e, id) {
+            if (e) e.stopPropagation();
+            const node = fs.fileMetadata.get(id);
+            if (node && node.isSymlink && node.targetId) {
+                const target = fs.fileMetadata.get(node.targetId);
+                if (target) {
+                    if (target.parent) changeDir(target.parent, true); // Move to destination directory
+                    selectedNodeId = target.id; // Highlight the target
+                    updateUI();
+                    
+                    // Visual feedback
+                    setTimeout(() => {
+                        const row = document.querySelector(`.selected-row`);
+                        if (row) {
+                            row.classList.add('animate-pulse');
+                            setTimeout(() => row.classList.remove('animate-pulse'), 2000);
+                        }
+                    }, 100);
+                } else {
+                    alert("The target of this shortcut no longer exists.");
+                }
+            }
+        }
+
+        function deleteFile(e, id) {
+            e.stopPropagation();
+            fs.deleteNode(id);
+        }
+
+        function navToRoot() {
+            if (fs.currentDir !== fs.root) changeDir(fs.root);
+        }
+
+        // --- Search ---
+        document.getElementById('search-input').addEventListener('input', (e) => {
+            updateUIMain();
+        });
+
+        // --- Navigation ---
+        document.getElementById('btn-back').addEventListener('click', goBack);
+        document.getElementById('btn-up').addEventListener('click', goUp);
+
+        // --- Modals (Create Logic) ---
+        const modal = document.getElementById('modal');
+        const modalTitle = document.getElementById('modal-title');
+        const inputName = document.getElementById('modal-input-name');
+        const fileInput = document.getElementById('modal-file-input');
+        const sizeContainer = document.getElementById('modal-size-container');
+        const sizeVal = document.getElementById('modal-size-val');
+        const dirContainer = document.getElementById('modal-dir-container');
+        const dirSelect = document.getElementById('modal-input-dir');
+
+        let discoveredSize = 0;
+        let discoveredContent = '';
+        let createMode = 'file'; // file, folder, link
+
+        function openModal(mode) {
+            createMode = mode;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => document.getElementById('modal-content').classList.remove('scale-95'), 10);
+
+            inputName.value = '';
+            fileInput.value = '';
+            discoveredSize = 0;
+            discoveredContent = '';
+            sizeVal.innerHTML = '--';
+
+            if (mode === 'folder') {
+                modalTitle.innerText = 'Create Folder';
+                sizeContainer.style.display = 'none';
+                dirContainer.classList.add('hidden');
+            } else if (mode === 'link') {
+                if (!selectedNodeId) {
+                    closeModal();
+                    alert("Please select a file/folder to create a shortcut for.");
+                    return;
+                }
+                const target = fs.fileMetadata.get(selectedNodeId);
+                modalTitle.innerText = 'Create Shortcut (Graph Edge)';
+                inputName.value = target.name + ' - Shortcut';
+                sizeContainer.style.display = 'none';
+                dirContainer.classList.add('hidden');
+            } else {
+                modalTitle.innerText = 'Create File';
+                sizeContainer.style.display = 'block';
+
+                // Feature: Destination picker when in root
+                if (fs.currentDir === fs.root) {
+                    dirContainer.classList.remove('hidden');
+                    const folders = Array.from(fs.fileMetadata.values()).filter(n => n.isFolder);
+                    dirSelect.innerHTML = folders.map(f => `<option value="${f.id}">${f.path}</option>`).join('');
+                } else {
+                    dirContainer.classList.add('hidden');
+                }
+            }
+            inputName.focus();
+        }
+
+        function closeModal() {
+            document.getElementById('modal-content').classList.add('scale-95');
+            setTimeout(() => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }, 150);
+        }
+
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                inputName.value = file.name;
+                discoveredSize = file.size; // Exact bytes
+                sizeVal.innerHTML = formatSize(discoveredSize);
+
+                const reader = new FileReader();
+                reader.onload = (evt) => {
+                    discoveredContent = evt.target.result;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        document.getElementById('btn-new-file').addEventListener('click', () => openModal('file'));
+        document.getElementById('btn-new-folder').addEventListener('click', () => openModal('folder'));
+        document.getElementById('btn-new-link').addEventListener('click', () => openModal('link'));
+
+        document.getElementById('modal-submit').addEventListener('click', () => {
+            let name = inputName.value.trim() || 'Untitled';
+            let targetDir = fs.currentDir;
+
+            // Override target if picker was used
+            if (createMode === 'file' && fs.currentDir === fs.root && dirSelect.value) {
+                targetDir = fs.fileMetadata.get(dirSelect.value);
+            }
+
+            if (createMode === 'file') {
+                // Auto-append .txt for empty text files
+                if (!discoveredContent && !name.includes('.')) {
+                    name += '.txt';
+                }
+                const size = discoveredSize || 0; // Default exact bytes
+                // 3. QUEUE: Enqueue file creation job
+                sysQueue.enqueue({
+                    name: `Write: ${name}`,
+                    size: size,
+                    execute: () => {
+                        // 5. LINKED LIST: Allocate memory before creating
+                        if (diskMemory.allocate('temp', size)) {
+                            const node = fs.createNode(name, false, targetDir, size);
+                            if (discoveredContent) node.content = discoveredContent;
+                            // Fix memory assignment to correct ID after creation
+                            diskMemory.free('temp');
+                            diskMemory.allocate(node.id, size);
+                            updateUI();
+                        } else {
+                            alert("Disk Full! Linked List memory allocation failed.");
+                        }
+                    }
+                });
+            } else if (createMode === 'folder') {
+                sysQueue.enqueue({
+                    name: `MkDir: ${name}`,
+                    size: 1,
+                    execute: () => {
+                        fs.createNode(name, true, targetDir);
+                        updateUI();
+                    }
+                });
+            } else if (createMode === 'link') {
+                const linkTargetId = selectedNodeId; // Closure capture for Job Queue
+                sysQueue.enqueue({
+                    name: `Link: ${name}`,
+                    size: 1,
+                    execute: () => {
+                        // 2. GRAPH: Create symbolic link (edge to target)
+                        fs.createNode(name, false, targetDir, 0, linkTargetId);
+                        updateUI();
+                    }
+                });
+            }
+
+            closeModal();
+        });
+
+        // --- Rename & Edit Handlers ---
+        let editingNodeId = null;
+
+        function openRename(e, id) {
+            e.stopPropagation();
+            const node = fs.fileMetadata.get(id);
+            if (!node) return;
+
+            editingNodeId = id;
+            createMode = 'rename';
+
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            modalTitle.innerText = 'Rename Entry';
+            inputName.value = node.name;
+            sizeContainer.style.display = 'none';
+            document.getElementById('modal-submit').innerText = 'Rename';
+            inputName.focus();
+        }
+
+        const editorModal = document.getElementById('editor-modal');
+        const editorTextarea = document.getElementById('editor-content');
+        const editorSize = document.getElementById('editor-size');
+
+        function openEditor(e, id) {
+            if (e) e.stopPropagation();
+            const node = fs.fileMetadata.get(id);
+            if (!node) return;
+
+            if (node.content && node.content.startsWith('data:')) {
+                alert("Cannot edit binary files in the text editor. Double click to open/download.");
+                return;
+            }
+
+            editingNodeId = id;
+            saveToStorage(); // Persist that we are editing this
+            document.getElementById('editor-title').innerText = node.name;
+            editorTextarea.value = node.content || '';
+            editorModal.classList.remove('hidden');
+            editorModal.classList.add('flex');
+
+            const btn = document.getElementById('editor-save');
+            btn.innerHTML = 'Close Editor';
+            btn.className = 'px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-all shadow-lg shadow-blue-200 flex items-center gap-2';
+
+            updateEditorSize();
+            editorTextarea.focus();
+        }
+
+        function closeEditor() {
+            editorModal.classList.add('hidden');
+            editorModal.classList.remove('flex');
+            editingNodeId = null;
+            saveToStorage(); // Clear editing state
+        }
+
+        function updateEditorSize() {
+            const size = editorTextarea.value.length; // Exact bytes
+            editorSize.innerText = formatSize(size);
+        }
+
+        let autoSaveTimeout = null;
+
+        editorTextarea.addEventListener('input', () => {
+            updateEditorSize();
+
+            const btn = document.getElementById('editor-save');
+            btn.innerHTML = '<i class="ph ph-spinner animate-spin"></i> Auto-Saving...';
+            btn.classList.add('bg-blue-400');
+            btn.classList.remove('bg-blue-600');
+
+            if (autoSaveTimeout) clearTimeout(autoSaveTimeout);
+            autoSaveTimeout = setTimeout(() => {
+                if (editingNodeId) {
+                    if (fs.updateFileContent(editingNodeId, editorTextarea.value)) {
+                        btn.innerHTML = '<i class="ph ph-check-circle"></i> Saved';
+                        btn.classList.remove('bg-blue-400');
+                        btn.classList.add('bg-emerald-600');
+                        setTimeout(() => {
+                            btn.classList.remove('bg-emerald-600');
+                            btn.classList.add('bg-blue-600');
+                            btn.innerHTML = 'Close Editor';
+                        }, 2000);
+                    } else {
+                        btn.innerHTML = '<i class="ph ph-warning-circle"></i> Disk Full';
+                        btn.classList.add('bg-red-600');
+                    }
+                }
+            }, 800);
+        });
+
+        document.getElementById('editor-save').addEventListener('click', () => {
+            closeEditor();
+        });
+
+        // Modification to modal submit to handle rename
+        const originalSubmitHandler = document.getElementById('modal-submit').onclick;
+        document.getElementById('modal-submit').addEventListener('click', (e) => {
+            if (createMode === 'rename' && editingNodeId) {
+                fs.renameNode(editingNodeId, inputName.value.trim());
+                closeModal();
+                // Reset submit button text for next time
+                setTimeout(() => document.getElementById('modal-submit').innerText = 'Create', 200);
+            }
+        });
+
+        // Initialize UI
+        updateUIMemory();
+        updateUI();
+
+        function formatDisk() {
+            if (confirm("WARNING: This will permanently wipe ALL files from the MongoDB server. Proceed?")) {
+                fetch(`${API_BASE}/format`, { method: 'POST' })
+                    .then(() => {
+                        alert("MongoDB Disk Formatting Complete. System Rebooting...");
+                        location.reload();
+                    })
+                    .catch(e => alert("Formatting failed: " + e.message));
+            }
+        }
+    </script>
+</body>
+
+</html>
